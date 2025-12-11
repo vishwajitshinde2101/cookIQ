@@ -1,0 +1,181 @@
+import { GoogleGenAI, Type } from "@google/genai";
+import type { Recipe } from '../types';
+
+if (!process.env.API_KEY) {
+    throw new Error("API_KEY environment variable is not set.");
+}
+
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+
+const recipeSchema = {
+    type: Type.ARRAY,
+    items: {
+        type: Type.OBJECT,
+        properties: {
+            recipeName: {
+                type: Type.STRING,
+                description: "The name of the recipe.",
+            },
+            description: {
+                type: Type.STRING,
+                description: "A short, appetizing description of the dish.",
+            },
+            calories: {
+                type: Type.NUMBER,
+                description: "An estimated total calorie count for one serving of the dish.",
+            },
+            ingredients: {
+                type: Type.ARRAY,
+                description: "List of ingredients required for the recipe.",
+                items: {
+                    type: Type.OBJECT,
+                    properties: {
+                        name: {
+                            type: Type.STRING,
+                            description: "The name of the ingredient.",
+                        },
+                        quantity: {
+                            type: Type.STRING,
+                            description: "The amount of the ingredient, e.g., '1 cup', '2 tbsp'.",
+                        },
+                    },
+                    required: ["name", "quantity"],
+                },
+            },
+            instructions: {
+                type: Type.ARRAY,
+                description: "Step-by-step cooking instructions.",
+                items: {
+                    type: Type.STRING,
+                },
+            },
+            benefits: {
+                type: Type.ARRAY,
+                description: "A list of 2-3 health or lifestyle benefits of the recipe.",
+                items: {
+                    type: Type.STRING,
+                }
+            }
+        },
+        required: ["recipeName", "description", "calories", "ingredients", "instructions", "benefits"],
+    },
+};
+
+export const generateRecipes = async (ingredients: string[], language: string): Promise<Recipe[]> => {
+    const prompt = `
+    You are a creative and experienced chef. Your task is to generate 4 diverse and delicious recipes based on a list of available ingredients.
+
+    IMPORTANT: The entire output, including recipe names, descriptions, ingredient names, benefits, and instructions, must be in the following language: ${language}.
+    
+    Guidelines:
+    1.  Prioritize using the ingredients provided.
+    2.  You may include a few common pantry staples (like salt, pepper, oil, water, flour) if necessary to complete the recipe.
+    3.  For each recipe, provide 2-3 key benefits, such as 'High in protein', 'Quick and easy for weeknights', or 'Rich in antioxidants'.
+    4.  Provide an estimated total calorie count for one serving of the dish.
+    5.  Ensure the instructions are clear, concise, and easy to follow.
+    6.  Provide a short, enticing description for each dish.
+    7.  The output must be a valid JSON array of recipe objects, adhering to the provided schema.
+
+    Available Ingredients: ${ingredients.join(', ')}
+    `;
+
+    try {
+        const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: prompt,
+            config: {
+                responseMimeType: 'application/json',
+                responseSchema: recipeSchema,
+            },
+        });
+
+        const responseText = response.text.trim();
+        const recipes = JSON.parse(responseText);
+        return recipes as Recipe[];
+
+    } catch (error) {
+        console.error("Error generating recipes:", error);
+        throw new Error("Failed to generate recipes from the API. The model may have returned an invalid response.");
+    }
+};
+
+export const generateRecipeImage = async (recipeName: string, recipeDescription: string): Promise<string> => {
+    const prompt = `A photorealistic, delicious-looking, professional food photograph of "${recipeName}". It should look like it's from a high-end cooking magazine. Focus on the texture and colors of the food. ${recipeDescription}`;
+
+    try {
+        const response = await ai.models.generateImages({
+            model: 'imagen-4.0-generate-001',
+            prompt: prompt,
+            config: {
+              numberOfImages: 1,
+              outputMimeType: 'image/png',
+              aspectRatio: '16:9',
+            },
+        });
+
+        if (response.generatedImages && response.generatedImages.length > 0) {
+            const base64ImageBytes = response.generatedImages[0].image.imageBytes;
+            return `data:image/png;base64,${base64ImageBytes}`;
+        } else {
+            throw new Error("No image was generated by the API.");
+        }
+    } catch(error) {
+        console.error(`Error generating image for recipe "${recipeName}":`, error);
+        throw new Error("Failed to generate an image from the API.");
+    }
+};
+
+export const generateRecipeVideo = async (recipe: Recipe): Promise<string> => {
+    const prompt = `
+    Create a fun, simple, animated instructional cooking video for a recipe called "${recipe.recipeName}".
+    The style should be clean, with simple 2D graphics, vibrant colors, and clear text overlays for each step. Do not use a photorealistic style. The video should be engaging and easy to follow for any skill level.
+
+    The video should follow these steps exactly as scenes:
+    ${recipe.instructions.map((step, index) => `Scene ${index + 1}: ${step}`).join('\n')}
+
+    Make sure the animations clearly represent the cooking actions described in each step (e.g., chopping, stirring, frying). The video should have an upbeat and cheerful tone.
+    `;
+
+    try {
+        let operation = await ai.models.generateVideos({
+            model: 'veo-3.1-fast-generate-preview',
+            prompt: prompt,
+            config: {
+                numberOfVideos: 1,
+                resolution: '720p',
+                aspectRatio: '16:9'
+            }
+        });
+
+        while (!operation.done) {
+            await new Promise(resolve => setTimeout(resolve, 10000)); // Poll every 10 seconds
+            operation = await ai.operations.getVideosOperation({ operation: operation });
+        }
+        
+        const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
+
+        if (!downloadLink) {
+            console.error("Video generation finished, but no download link was found.", operation);
+            throw new Error("Video generation completed, but failed to retrieve the video URL.");
+        }
+
+        return `${downloadLink}&key=${process.env.API_KEY}`;
+
+    } catch (error) {
+        console.error(`Error generating video for recipe "${recipe.recipeName}":`, error);
+        if (error instanceof Error) {
+            let errorMessage = error.message;
+            try {
+                // Attempt to parse a more user-friendly error from a JSON string response
+                const parsedError = JSON.parse(errorMessage);
+                if (parsedError.error && parsedError.error.message) {
+                    errorMessage = parsedError.error.message;
+                }
+            } catch (e) {
+                // It's not a JSON string, so we'll use the original message
+            }
+           throw new Error(`Failed to generate video: ${errorMessage}`);
+        }
+        throw new Error("An unknown error occurred during video generation.");
+    }
+};

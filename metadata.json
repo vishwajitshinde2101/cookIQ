@@ -1,0 +1,5 @@
+{
+  "name": "CookIQ",
+  "description": "An application that generates creative recipes based on the ingredients you have on hand. Simply list your ingredients and let our smart AI find the perfect dish for you.",
+  "requestFramePermissions": []
+}
